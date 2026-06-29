@@ -19,7 +19,9 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@engine": ["./packages/engine/src/index.ts"],
+      "@engine/*": ["./packages/engine/src/*"]
     }
   },
   "include": [
