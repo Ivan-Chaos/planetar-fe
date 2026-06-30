@@ -10,6 +10,13 @@
 export const G = 4;
 
 /**
+ * Gravity multiplier for "arcade" mode. The base Newtonian calculation (multiplier 1) is
+ * the "realistic" feel; arcade scales the effective G by this factor for fast, dramatic
+ * orbits and slingshots.
+ */
+export const ARCADE_GRAVITY_MULTIPLIER = 50;
+
+/**
  * Plummer softening length (px). Added in quadrature to the pairwise distance so the
  * force stays finite as two bodies approach — prevents the close-range singularity that
  * would otherwise fling a body off screen in a single frame. Roughly a small planet's radius.

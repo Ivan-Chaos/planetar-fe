@@ -7,7 +7,7 @@ import {
   World,
   type Vec2,
 } from "@engine";
-import { LAUNCH_SCALE } from "@engine/constants";
+import { ARCADE_GRAVITY_MULTIPLIER, LAUNCH_SCALE } from "@engine/constants";
 import {
   Application,
   Container,
@@ -36,16 +36,16 @@ const HINTS: Record<AddPhase, string> = {
 };
 
 /** Fading motion trail behind each planet. */
-const TRAIL_MAX = 60; // max points retained per planet
+const TRAIL_MAX = 960; // max points retained per planet (longer = more orbit history)
 const TRAIL_MIN_DIST = 2; // px a planet must move before a new trail point is recorded
 const TRAIL_ALPHA = 0.6; // opacity of the newest (head) trail segment
 
 /** Selectable simulation speeds shown in the bottom toolbar; 0 pauses. */
-const SPEEDS = [0, 0.5, 1, 2, 4, 8] as const;
+const SPEEDS = [0, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256] as const;
 
 /** Zoom limits and the multiplier applied per +/- button press. */
-const MIN_ZOOM = 0.2;
-const MAX_ZOOM = 8;
+const MIN_ZOOM = 0.02;
+const MAX_ZOOM = 50;
 const ZOOM_STEP = 1.25;
 
 /** Draws a short arrowhead at `to`, pointing along the direction from `from` to `to`. */
@@ -89,6 +89,16 @@ export default function SimulationCanvas() {
     out: () => void;
     reset: () => void;
   } | null>(null);
+  // Gravity mode: false = realistic (1×), true = arcade (50×). The ref lets the live World
+  // be updated immediately and lets a remount restore the chosen mode.
+  const [arcade, setArcade] = useState(false);
+  const gravityScaleRef = useRef(1);
+  const setMode = (isArcade: boolean) => {
+    const scale = isArcade ? ARCADE_GRAVITY_MULTIPLIER : 1;
+    gravityScaleRef.current = scale;
+    if (worldRef.current) worldRef.current.gravityScale = scale;
+    setArcade(isArcade);
+  };
 
   useEffect(() => {
     let destroyed = false; // component unmounted (maybe before init resolves)
@@ -98,6 +108,7 @@ export default function SimulationCanvas() {
     const machine = new AddPlanetMachine();
     worldRef.current = world;
     machineRef.current = machine;
+    world.gravityScale = gravityScaleRef.current;
     // Holds teardown for browser-level listeners registered once init completes.
     const cleanupRef = { current: null as (() => void) | null };
     const destroyApp = () => {
@@ -176,10 +187,21 @@ export default function SimulationCanvas() {
       app.stage.eventMode = "static";
       app.stage.hitArea = app.screen;
 
+      // Middle-mouse (scroll-wheel click) drag pans the camera.
+      let panning = false;
+      let panLast = { x: 0, y: 0 };
+
       const pointOf = (e: FederatedPointerEvent): Vec2 =>
         screenToWorld(e.global.x, e.global.y);
 
       app.stage.on("pointerdown", (e: FederatedPointerEvent) => {
+        if (e.button === 1) {
+          // Middle button begins a pan (no gesture change).
+          panning = true;
+          panLast = { x: e.global.x, y: e.global.y };
+          app.canvas.style.cursor = "grabbing";
+          return;
+        }
         if (e.button === 2) {
           // Right-click cancels an in-progress placement.
           machine.reset();
@@ -196,11 +218,34 @@ export default function SimulationCanvas() {
       });
 
       app.stage.on("pointermove", (e: FederatedPointerEvent) => {
+        if (panning) {
+          // Pan is a pure screen-space translation of the world container.
+          worldContainer.position.x += e.global.x - panLast.x;
+          worldContainer.position.y += e.global.y - panLast.y;
+          panLast = { x: e.global.x, y: e.global.y };
+          return;
+        }
         machine.move(pointOf(e));
       });
 
+      const endPan = () => {
+        if (!panning) return;
+        panning = false;
+        app.canvas.style.cursor = "";
+      };
+      app.stage.on("pointerup", endPan);
+      app.stage.on("pointerupoutside", endPan);
+      // Safety net: a release outside the canvas still ends the pan.
+      window.addEventListener("pointerup", endPan);
+
       const onContextMenu = (e: MouseEvent) => e.preventDefault();
       app.canvas.addEventListener("contextmenu", onContextMenu);
+
+      // Suppress the browser's middle-click autoscroll so it can drive panning instead.
+      const onMouseDown = (e: MouseEvent) => {
+        if (e.button === 1) e.preventDefault();
+      };
+      app.canvas.addEventListener("mousedown", onMouseDown);
 
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.key === "Escape") {
@@ -325,8 +370,10 @@ export default function SimulationCanvas() {
 
       cleanupRef.current = () => {
         app.canvas.removeEventListener("contextmenu", onContextMenu);
+        app.canvas.removeEventListener("mousedown", onMouseDown);
         app.canvas.removeEventListener("wheel", onWheel);
         window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("pointerup", endPan);
       };
     };
 
@@ -360,6 +407,16 @@ export default function SimulationCanvas() {
     cursor: "pointer",
   };
 
+  const segStyle = (active: boolean): React.CSSProperties => ({
+    padding: "8px 14px",
+    border: "none",
+    background: active ? "rgba(255, 209, 102, 0.18)" : "transparent",
+    color: active ? "#ffd166" : "#cfd8ff",
+    fontFamily: "monospace",
+    fontSize: 13,
+    cursor: "pointer",
+  });
+
   return (
     <div
       ref={containerRef}
@@ -386,7 +443,7 @@ export default function SimulationCanvas() {
           click → place · move → size · click → lock · move → aim · click → launch
         </div>
         <div style={{ opacity: 0.5 }}>
-          right-click / Esc to cancel · scroll to zoom
+          scroll = zoom · middle-drag = pan · right-click / Esc = cancel
         </div>
       </div>
       <div
@@ -466,6 +523,9 @@ export default function SimulationCanvas() {
           left: "50%",
           transform: "translateX(-50%)",
           display: "flex",
+          flexWrap: "wrap",
+          justifyContent: "center",
+          maxWidth: "92vw",
           gap: 6,
           padding: 6,
           borderRadius: 10,
@@ -497,6 +557,26 @@ export default function SimulationCanvas() {
             </button>
           );
         })}
+      </div>
+      <div
+        style={{
+          position: "absolute",
+          bottom: 16,
+          left: 16,
+          display: "flex",
+          borderRadius: 8,
+          overflow: "hidden",
+          border: "1px solid rgba(207, 216, 255, 0.2)",
+          background: "rgba(10, 12, 20, 0.7)",
+        }}
+        title="Gravity strength"
+      >
+        <button onClick={() => setMode(false)} style={segStyle(!arcade)}>
+          Realistic
+        </button>
+        <button onClick={() => setMode(true)} style={segStyle(arcade)}>
+          Arcade ×50
+        </button>
       </div>
     </div>
   );

@@ -22,6 +22,8 @@ export class World {
   private nextId = 0;
   /** Leftover time (s) not yet consumed by a fixed step; carried into the next frame. */
   private accumulator = 0;
+  /** Multiplier on gravity strength: 1 = realistic, >1 = arcade. */
+  gravityScale = 1;
 
   /** Adds a body from a spec, deriving mass from its radius. Returns the created body. */
   addBody(spec: BodySpec): Body {
@@ -49,7 +51,7 @@ export class World {
    * outward), at one extra line of cost. Merges are resolved after the step.
    */
   step(dt: number): void {
-    const acc = computeAccelerations(this.bodies);
+    const acc = computeAccelerations(this.bodies, this.gravityScale);
     for (let i = 0; i < this.bodies.length; i++) {
       const b = this.bodies[i];
       b.vel.x += acc[i].x * dt;
