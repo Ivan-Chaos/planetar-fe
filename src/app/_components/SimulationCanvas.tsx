@@ -1,9 +1,15 @@
 "use client";
 
 import {
+  BUILT_IN_SYSTEMS,
   len,
   massForRadius,
+  parseSystem,
+  type PlanetarySystem,
+  serializeSystem,
   sub,
+  systemBodyToSpec,
+  systemToJson,
   World,
   type Vec2,
 } from "@engine";
@@ -106,6 +112,10 @@ export default function SimulationCanvas() {
     setTimeScale(v);
   };
   const [speedOpen, setSpeedOpen] = useState(false);
+  // Systems dropdown (presets + import/export) open state, and the last import error.
+  const [systemsOpen, setSystemsOpen] = useState(false);
+  const [systemError, setSystemError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   // Grid visibility. The ref is the source of truth the render loop reads each frame.
   const [showGrid, setShowGrid] = useState(true);
   const showGridRef = useRef(true);
@@ -120,6 +130,8 @@ export default function SimulationCanvas() {
     in: () => void;
     out: () => void;
     reset: () => void;
+    /** Fit the camera to all current bodies (used after loading a system). */
+    frame: () => void;
   } | null>(null);
   // Gravity mode: false = realistic (1×), true = arcade (50×). The ref lets the live World
   // be updated immediately and lets a remount restore the chosen mode.
@@ -215,6 +227,34 @@ export default function SimulationCanvas() {
         app.screen.width / 2,
         app.screen.height / 2,
       ];
+      // Fit the camera so every body's disc is comfortably in view (with padding). Used
+      // after loading a system, whose bodies may sit anywhere around the world origin.
+      const frameBodies = () => {
+        if (!world.bodies.length) return;
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const b of world.bodies) {
+          minX = Math.min(minX, b.pos.x - b.radius);
+          minY = Math.min(minY, b.pos.y - b.radius);
+          maxX = Math.max(maxX, b.pos.x + b.radius);
+          maxY = Math.max(maxY, b.pos.y + b.radius);
+        }
+        const cx = app.screen.width / 2;
+        const cy = app.screen.height / 2;
+        const worldCX = (minX + maxX) / 2;
+        const worldCY = (minY + maxY) / 2;
+        const boxW = Math.max(maxX - minX, 1);
+        const boxH = Math.max(maxY - minY, 1);
+        // 0.85 leaves a margin; guard the single-body case where the box is tiny.
+        const fit =
+          Math.min(app.screen.width / boxW, app.screen.height / boxH) * 0.85;
+        const scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fit));
+        worldContainer.scale.set(scale);
+        worldContainer.position.set(cx - worldCX * scale, cy - worldCY * scale);
+        setZoom(scale);
+      };
       zoomApiRef.current = {
         in: () => zoomTo(worldContainer.scale.x * ZOOM_STEP, ...screenCenter()),
         out: () => zoomTo(worldContainer.scale.x / ZOOM_STEP, ...screenCenter()),
@@ -223,6 +263,7 @@ export default function SimulationCanvas() {
           worldContainer.position.set(0, 0);
           setZoom(1);
         },
+        frame: frameBodies,
       };
 
       // --- Input: a click advances the gesture; move updates the live preview. ---
@@ -489,6 +530,47 @@ export default function SimulationCanvas() {
     setPhase("idle");
   };
 
+  // Replace the current scene with a system (preset or imported), then frame the camera.
+  const loadSystem = (sys: PlanetarySystem) => {
+    const world = worldRef.current;
+    if (!world) return;
+    world.clear();
+    machineRef.current?.reset();
+    colorIndexRef.current = 0;
+    sys.bodies.forEach((b, i) =>
+      world.addBody(systemBodyToSpec(b, PALETTE[i % PALETTE.length])),
+    );
+    setPhase("idle");
+    setSystemError(null);
+    setSystemsOpen(false);
+    zoomApiRef.current?.frame();
+  };
+
+  const handleExport = () => {
+    const world = worldRef.current;
+    if (!world) return;
+    const json = systemToJson(serializeSystem("My System", world.bodies));
+    const url = URL.createObjectURL(
+      new Blob([json], { type: "application/json" }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "planetary-system.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow re-importing the same file
+    if (!file) return;
+    try {
+      loadSystem(parseSystem(await file.text()));
+    } catch (err) {
+      setSystemError(err instanceof Error ? err.message : "Failed to import.");
+    }
+  };
+
   const zoomBtnStyle: React.CSSProperties = {
     minWidth: 32,
     padding: "6px 0",
@@ -510,6 +592,25 @@ export default function SimulationCanvas() {
     fontSize: 13,
     cursor: "pointer",
   });
+
+  // A full-width row inside the Systems dropdown (preset / export / import).
+  const menuItemStyle: React.CSSProperties = {
+    textAlign: "left",
+    padding: "7px 10px",
+    borderRadius: 6,
+    border: "1px solid rgba(207, 216, 255, 0.15)",
+    background: "transparent",
+    color: "#cfd8ff",
+    fontFamily: "monospace",
+    fontSize: 13,
+    cursor: "pointer",
+  };
+  const menuLabelStyle: React.CSSProperties = {
+    opacity: 0.5,
+    fontSize: 11,
+    letterSpacing: 1,
+    margin: "4px 2px 0",
+  };
 
   // The slider snaps through the discrete SPEEDS steps by index (a linear 0→256 range
   // would bunch all the useful low speeds together).
@@ -715,6 +816,91 @@ export default function SimulationCanvas() {
         >
           Grid: {showGrid ? "On" : "Off"}
         </button>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            borderRadius: 10,
+            overflow: "hidden",
+            background: "rgba(10, 12, 20, 0.7)",
+            fontFamily: "monospace",
+            fontSize: 13,
+            color: "#cfd8ff",
+          }}
+        >
+          {systemsOpen && (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                padding: "10px 12px 4px",
+                minWidth: 220,
+              }}
+            >
+              <div style={menuLabelStyle}>Load</div>
+              {BUILT_IN_SYSTEMS.map((sys) => (
+                <button
+                  key={sys.name}
+                  onClick={() => loadSystem(sys)}
+                  style={menuItemStyle}
+                >
+                  {sys.name}
+                </button>
+              ))}
+              <div
+                style={{
+                  borderTop: "1px solid rgba(207, 216, 255, 0.15)",
+                  margin: "6px 0 0",
+                }}
+              />
+              <div style={menuLabelStyle}>Data</div>
+              <button onClick={handleExport} style={menuItemStyle}>
+                Export JSON
+              </button>
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                style={menuItemStyle}
+              >
+                Import JSON…
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportFile}
+                style={{ display: "none" }}
+              />
+              {systemError && (
+                <div style={{ color: "#ff8787", fontSize: 11, marginTop: 2 }}>
+                  {systemError}
+                </div>
+              )}
+            </div>
+          )}
+          <button
+            onClick={() => setSystemsOpen((o) => !o)}
+            title="Load a system · import / export JSON"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              width: "100%",
+              padding: "8px 14px",
+              border: "none",
+              background: "transparent",
+              color: "#cfd8ff",
+              fontFamily: "monospace",
+              fontSize: 13,
+              cursor: "pointer",
+            }}
+          >
+            <span style={{ opacity: 0.7 }}>Systems</span>
+            <span style={{ marginLeft: "auto", opacity: 0.7 }}>
+              {systemsOpen ? "▾" : "▴"}
+            </span>
+          </button>
+        </div>
       </div>
       <div
         style={{
