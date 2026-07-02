@@ -18,9 +18,24 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { AddPlanetMachine, type AddPhase } from "./addPlanetMachine";
 
-/** Colors cycled through as new planets are placed. */
+/** Colors cycled through as new planets are placed — spread around the hue wheel. */
 const PALETTE = [
-  0xff6b6b, 0xffd166, 0x06d6a0, 0x4cc9f0, 0xb5179e, 0xf4a261, 0x90be6d,
+  0xff5c5c, // red
+  0xff8a3d, // orange
+  0xffb703, // amber
+  0xffe066, // yellow
+  0xc0eb75, // lime
+  0x51cf66, // green
+  0x20c997, // teal
+  0x22d3ee, // cyan
+  0x4dabf7, // sky
+  0x4263eb, // blue
+  0x7048e8, // violet
+  0x9c36b5, // purple
+  0xf06595, // pink
+  0xff70a6, // rose
+  0xe8c1a0, // tan
+  0xf1f3f5, // near-white
 ];
 
 const LABEL_STYLE = {
@@ -40,13 +55,21 @@ const TRAIL_MAX = 960; // max points retained per planet (longer = more orbit hi
 const TRAIL_MIN_DIST = 2; // px a planet must move before a new trail point is recorded
 const TRAIL_ALPHA = 0.6; // opacity of the newest (head) trail segment
 
-/** Selectable simulation speeds shown in the bottom toolbar; 0 pauses. */
-const SPEEDS = [0, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256] as const;
+/** Selectable simulation speeds; 0 pauses. The slider snaps through these by index. */
+const SPEEDS: readonly number[] = [
+  0, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256,
+];
 
 /** Zoom limits and the multiplier applied per +/- button press. */
 const MIN_ZOOM = 0.02;
 const MAX_ZOOM = 50;
 const ZOOM_STEP = 1.25;
+
+/** Reference grid drawn behind the sim so planet motion is legible against fixed lines. */
+const GRID_TARGET_PX = 80; // desired on-screen spacing; the world step adapts to zoom
+const GRID_COLOR_MINOR = 0x1a2130;
+const GRID_COLOR_MAJOR = 0x28324c;
+const GRID_COLOR_AXIS = 0x3d4a6b; // the world x=0 / y=0 lines
 
 /** Draws a short arrowhead at `to`, pointing along the direction from `from` to `to`. */
 function drawArrowhead(g: Graphics, from: Vec2, to: Vec2, color: number): void {
@@ -81,6 +104,15 @@ export default function SimulationCanvas() {
   const setSpeed = (v: number) => {
     timeScaleRef.current = v;
     setTimeScale(v);
+  };
+  const [speedOpen, setSpeedOpen] = useState(false);
+  // Grid visibility. The ref is the source of truth the render loop reads each frame.
+  const [showGrid, setShowGrid] = useState(true);
+  const showGridRef = useRef(true);
+  const toggleGrid = () => {
+    const next = !showGridRef.current;
+    showGridRef.current = next;
+    setShowGrid(next);
   };
   const [zoom, setZoom] = useState(1);
   // Imperative zoom handle, wired up once Pixi initializes; used by the on-screen buttons.
@@ -134,6 +166,10 @@ export default function SimulationCanvas() {
       ready = true;
       containerRef.current?.appendChild(app.canvas);
 
+      // Screen-space reference grid, drawn behind everything. It's redrawn each frame from
+      // fixed world positions projected to screen, so planets visibly traverse fixed lines.
+      const gridGfx = new Graphics();
+
       // World-space layers (trails + bodies) live inside a camera container we scale and
       // translate to zoom. Text and the gesture preview stay in screen space so they stay
       // crisp at any zoom; their positions are projected world→screen each frame.
@@ -147,7 +183,13 @@ export default function SimulationCanvas() {
       const previewLabel = new Text({ text: "", style: LABEL_STYLE });
       previewLabel.anchor.set(0, 0.5);
       previewLabel.visible = false;
-      app.stage.addChild(worldContainer, labelLayer, previewGfx, previewLabel);
+      app.stage.addChild(
+        gridGfx,
+        worldContainer,
+        labelLayer,
+        previewGfx,
+        previewLabel,
+      );
 
       const labels = new Map<number, Text>();
       const trails = new Map<number, Vec2[]>();
@@ -304,7 +346,59 @@ export default function SimulationCanvas() {
         }
       };
 
+      // Adaptive world-space grid: pick a "nice" step (1/2/5 × 10ⁿ) whose on-screen size is
+      // near GRID_TARGET_PX, then draw the visible lines, brightening every 5th and the axes.
+      const drawGrid = () => {
+        gridGfx.clear();
+        if (!showGridRef.current) return; // grid hidden — leave it cleared
+        const scale = worldContainer.scale.x;
+        const ox = worldContainer.position.x;
+        const oy = worldContainer.position.y;
+        const w = app.screen.width;
+        const h = app.screen.height;
+
+        const raw = GRID_TARGET_PX / scale;
+        const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+        const nn = raw / pow;
+        const step = (nn < 1.5 ? 1 : nn < 3.5 ? 2 : nn < 7.5 ? 5 : 10) * pow;
+
+        const tl = screenToWorld(0, 0);
+        const br = screenToWorld(w, h);
+        const minor: number[][] = [];
+        const major: number[][] = [];
+        const axis: number[][] = [];
+
+        const startX = Math.floor(tl.x / step) * step;
+        for (
+          let x = startX, ix = Math.round(startX / step);
+          x <= br.x;
+          x += step, ix++
+        ) {
+          const sx = x * scale + ox;
+          (ix === 0 ? axis : ix % 5 === 0 ? major : minor).push([sx, 0, sx, h]);
+        }
+        const startY = Math.floor(tl.y / step) * step;
+        for (
+          let y = startY, iy = Math.round(startY / step);
+          y <= br.y;
+          y += step, iy++
+        ) {
+          const sy = y * scale + oy;
+          (iy === 0 ? axis : iy % 5 === 0 ? major : minor).push([0, sy, w, sy]);
+        }
+
+        const strokeSegs = (segs: number[][], color: number, width: number) => {
+          if (!segs.length) return;
+          for (const s of segs) gridGfx.moveTo(s[0], s[1]).lineTo(s[2], s[3]);
+          gridGfx.stroke({ width, color });
+        };
+        strokeSegs(minor, GRID_COLOR_MINOR, 1);
+        strokeSegs(major, GRID_COLOR_MAJOR, 1);
+        strokeSegs(axis, GRID_COLOR_AXIS, 1.5);
+      };
+
       const draw = () => {
+        drawGrid();
         bodiesGfx.clear();
         trailsGfx.clear();
         const alive = new Set<number>();
@@ -417,6 +511,11 @@ export default function SimulationCanvas() {
     cursor: "pointer",
   });
 
+  // The slider snaps through the discrete SPEEDS steps by index (a linear 0→256 range
+  // would bunch all the useful low speeds together).
+  const speedIndex = Math.max(0, SPEEDS.indexOf(timeScale));
+  const speedLabel = timeScale === 0 ? "❚❚ Paused" : `${timeScale}×`;
+
   return (
     <div
       ref={containerRef}
@@ -523,40 +622,99 @@ export default function SimulationCanvas() {
           left: "50%",
           transform: "translateX(-50%)",
           display: "flex",
-          flexWrap: "wrap",
-          justifyContent: "center",
-          maxWidth: "92vw",
-          gap: 6,
-          padding: 6,
-          borderRadius: 10,
-          background: "rgba(10, 12, 20, 0.7)",
+          alignItems: "flex-end",
+          gap: 8,
         }}
       >
-        {SPEEDS.map((v) => {
-          const active = timeScale === v;
-          return (
-            <button
-              key={v}
-              onClick={() => setSpeed(v)}
-              title={v === 0 ? "Pause" : `${v}× speed`}
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            borderRadius: 10,
+            overflow: "hidden",
+            background: "rgba(10, 12, 20, 0.7)",
+            fontFamily: "monospace",
+            fontSize: 13,
+            color: "#cfd8ff",
+          }}
+        >
+        {speedOpen && (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              padding: "12px 14px 4px",
+              minWidth: 260,
+            }}
+          >
+            <input
+              type="range"
+              min={0}
+              max={SPEEDS.length - 1}
+              step={1}
+              value={speedIndex}
+              onChange={(e) => setSpeed(SPEEDS[Number(e.target.value)])}
+              aria-label="Simulation speed"
+              style={{ width: "100%", accentColor: "#ffd166", cursor: "pointer" }}
+            />
+            <div
               style={{
-                minWidth: 44,
-                padding: "6px 10px",
-                borderRadius: 6,
-                border: active
-                  ? "1px solid #ffd166"
-                  : "1px solid rgba(207, 216, 255, 0.2)",
-                background: active ? "rgba(255, 209, 102, 0.15)" : "transparent",
-                color: active ? "#ffd166" : "#cfd8ff",
-                fontFamily: "monospace",
-                fontSize: 13,
-                cursor: "pointer",
+                display: "flex",
+                justifyContent: "space-between",
+                opacity: 0.6,
+                fontSize: 11,
               }}
             >
-              {v === 0 ? "❚❚" : `${v}×`}
-            </button>
-          );
-        })}
+              <span>❚❚ pause</span>
+              <span>256× max</span>
+            </div>
+          </div>
+        )}
+        <button
+          onClick={() => setSpeedOpen((o) => !o)}
+          title="Simulation speed"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            width: "100%",
+            padding: "8px 14px",
+            border: "none",
+            background: "transparent",
+            color: "#cfd8ff",
+            fontFamily: "monospace",
+            fontSize: 13,
+            cursor: "pointer",
+          }}
+        >
+          <span style={{ opacity: 0.7 }}>Speed</span>
+          <span style={{ color: "#ffd166", fontWeight: 700 }}>{speedLabel}</span>
+          <span style={{ marginLeft: "auto", opacity: 0.7 }}>
+            {speedOpen ? "▾" : "▴"}
+          </span>
+        </button>
+        </div>
+        <button
+          onClick={toggleGrid}
+          title="Toggle grid"
+          style={{
+            padding: "8px 14px",
+            borderRadius: 10,
+            border: showGrid
+              ? "1px solid #ffd166"
+              : "1px solid rgba(207, 216, 255, 0.2)",
+            background: showGrid
+              ? "rgba(255, 209, 102, 0.15)"
+              : "rgba(10, 12, 20, 0.7)",
+            color: showGrid ? "#ffd166" : "#cfd8ff",
+            fontFamily: "monospace",
+            fontSize: 13,
+            cursor: "pointer",
+          }}
+        >
+          Grid: {showGrid ? "On" : "Off"}
+        </button>
       </div>
       <div
         style={{
