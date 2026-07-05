@@ -442,6 +442,10 @@ export default function SimulationCanvas() {
         drawGrid();
         bodiesGfx.clear();
         trailsGfx.clear();
+        // Trails live in the scaled world container, so a fixed world-space width vanishes
+        // when zoomed out and turns into a slab when zoomed in. Dividing by the camera scale
+        // makes the stroke widths below read as constant SCREEN pixels at any zoom.
+        const trailWidthScale = 1 / worldContainer.scale.x;
         const alive = new Set<number>();
         for (const b of world.bodies) {
           alive.add(b.id);
@@ -469,7 +473,11 @@ export default function SimulationCanvas() {
             trailsGfx
               .moveTo(pts[i - 1].x, pts[i - 1].y)
               .lineTo(pts[i].x, pts[i].y)
-              .stroke({ width: 1 + t * 2, color: b.color, alpha: t * TRAIL_ALPHA });
+              .stroke({
+                width: (1 + t * 2) * trailWidthScale,
+                color: b.color,
+                alpha: t * TRAIL_ALPHA,
+              });
           }
 
           bodiesGfx.circle(b.pos.x, b.pos.y, b.radius).fill(b.color);
