@@ -60,6 +60,7 @@ const HINTS: Record<AddPhase, string> = {
 const TRAIL_MAX = 960; // max points retained per planet (longer = more orbit history)
 const TRAIL_MIN_DIST = 2; // px a planet must move before a new trail point is recorded
 const TRAIL_ALPHA = 0.6; // opacity of the newest (head) trail segment
+const TRAIL_BANDS = 8; // trail is stroked in this many fade bands (1 stroke each, not per segment)
 
 /** Selectable simulation speeds; 0 pauses. The slider snaps through these by index. */
 const SPEEDS: readonly number[] = [
@@ -438,20 +439,12 @@ export default function SimulationCanvas() {
         strokeSegs(axis, GRID_COLOR_AXIS, 1.5);
       };
 
-      const draw = () => {
-        drawGrid();
-        bodiesGfx.clear();
-        trailsGfx.clear();
-        // Trails live in the scaled world container, so a fixed world-space width vanishes
-        // when zoomed out and turns into a slab when zoomed in. Dividing by the camera scale
-        // makes the stroke widths below read as constant SCREEN pixels at any zoom.
-        const trailWidthScale = 1 / worldContainer.scale.x;
-        const alive = new Set<number>();
+      // Append a trail point for each body once it has moved far enough. Called once per
+      // physics sub-step (via world.update's onStep), so trails are sampled at physics
+      // resolution and stay smooth even at high warp — instead of one point per rendered
+      // frame, which drew long straight chords across the orbit when a body jumped far.
+      const recordTrailSamples = () => {
         for (const b of world.bodies) {
-          alive.add(b.id);
-
-          // Record a new trail point once the planet has moved far enough (so a stationary
-          // or paused planet doesn't pile up duplicate points), capped to a fixed length.
           let pts = trails.get(b.id);
           if (!pts) {
             pts = [];
@@ -466,18 +459,43 @@ export default function SimulationCanvas() {
             pts.push({ x: b.pos.x, y: b.pos.y });
             if (pts.length > TRAIL_MAX) pts.shift();
           }
-          // Draw the trail as per-segment strokes whose alpha + width ramp from faint/thin
-          // at the tail (oldest) to bright/thick at the head (newest).
-          for (let i = 1; i < pts.length; i++) {
-            const t = i / (pts.length - 1);
-            trailsGfx
-              .moveTo(pts[i - 1].x, pts[i - 1].y)
-              .lineTo(pts[i].x, pts[i].y)
-              .stroke({
+        }
+      };
+
+      const draw = () => {
+        drawGrid();
+        bodiesGfx.clear();
+        trailsGfx.clear();
+        // Trails live in the scaled world container, so a fixed world-space width vanishes
+        // when zoomed out and turns into a slab when zoomed in. Dividing by the camera scale
+        // makes the stroke widths below read as constant SCREEN pixels at any zoom.
+        const trailWidthScale = 1 / worldContainer.scale.x;
+        const alive = new Set<number>();
+        for (const b of world.bodies) {
+          alive.add(b.id);
+
+          // Render the trail (recorded during physics sub-steps) as a few fade bands — one
+          // stroke per band, ramped faint/thin (tail) → bright/thick (head) — instead of one
+          // stroke per segment, so Pixi can batch it (~TRAIL_BANDS strokes/body, not ~TRAIL_MAX).
+          // Adjacent bands share a boundary point, so there's no visible gap between them.
+          const pts = trails.get(b.id);
+          if (pts && pts.length > 1) {
+            const segs = pts.length - 1;
+            for (let band = 0; band < TRAIL_BANDS; band++) {
+              const start = Math.floor((band * segs) / TRAIL_BANDS);
+              const end = Math.floor(((band + 1) * segs) / TRAIL_BANDS);
+              if (end <= start) continue;
+              trailsGfx.moveTo(pts[start].x, pts[start].y);
+              for (let i = start + 1; i <= end; i++) {
+                trailsGfx.lineTo(pts[i].x, pts[i].y);
+              }
+              const t = (band + 1) / TRAIL_BANDS; // 0→1 across tail→head
+              trailsGfx.stroke({
                 width: (1 + t * 2) * trailWidthScale,
                 color: b.color,
                 alpha: t * TRAIL_ALPHA,
               });
+            }
           }
 
           bodiesGfx.circle(b.pos.x, b.pos.y, b.radius).fill(b.color);
@@ -489,7 +507,10 @@ export default function SimulationCanvas() {
             labelLayer.addChild(label);
             labels.set(b.id, label);
           }
-          label.text = `m ${Math.round(b.mass)}\nv ${len(b.vel).toFixed(0)}`;
+          // Only reassign when the string actually changed — assigning `.text` re-rasterizes
+          // the Pixi text texture, and mass/rounded-velocity rarely change frame to frame.
+          const nextText = `m ${Math.round(b.mass)}\nv ${len(b.vel).toFixed(0)}`;
+          if (label.text !== nextText) label.text = nextText;
           const s = worldToScreen(b.pos.x, b.pos.y);
           label.position.set(s.x + b.radius * worldContainer.scale.x + 6, s.y);
         }
@@ -507,7 +528,11 @@ export default function SimulationCanvas() {
       };
 
       app.ticker.add((ticker) => {
-        world.update(ticker.deltaMS / 1000, timeScaleRef.current);
+        world.update(
+          ticker.deltaMS / 1000,
+          timeScaleRef.current,
+          recordTrailSamples,
+        );
         draw();
       });
 

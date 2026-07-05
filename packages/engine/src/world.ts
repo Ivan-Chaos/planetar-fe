@@ -1,5 +1,5 @@
 import { massForRadius, type Body } from "./body";
-import { FIXED_DT, MAX_FRAME_DT, MAX_SUBSTEPS } from "./constants";
+import { FIXED_DT, MAX_FRAME_DT, MAX_STEPS_PER_FRAME } from "./constants";
 import { computeAccelerations } from "./gravity";
 import { resolveMerges } from "./merge";
 import type { Vec2 } from "./vec2";
@@ -20,8 +20,8 @@ export type BodySpec = {
 export class World {
   bodies: Body[] = [];
   private nextId = 0;
-  /** Leftover time (s) not yet consumed by a fixed step; carried into the next frame. */
-  private accumulator = 0;
+  /** Reused acceleration scratch buffer (grown to body count) so `step` allocates nothing. */
+  private accel: Vec2[] = [];
   /** Multiplier on gravity strength: 1 = realistic, >1 = arcade. */
   gravityScale = 1;
 
@@ -51,7 +51,10 @@ export class World {
    * outward), at one extra line of cost. Merges are resolved after the step.
    */
   step(dt: number): void {
-    const acc = computeAccelerations(this.bodies, this.gravityScale);
+    // Grow the reused acceleration buffer to match the current body count (never shrinks —
+    // stale trailing entries are ignored), then fill it in place: no per-step allocation.
+    while (this.accel.length < this.bodies.length) this.accel.push({ x: 0, y: 0 });
+    const acc = computeAccelerations(this.bodies, this.gravityScale, this.accel);
     for (let i = 0; i < this.bodies.length; i++) {
       const b = this.bodies[i];
       b.vel.x += acc[i].x * dt;
@@ -63,30 +66,33 @@ export class World {
   }
 
   /**
-   * Frame entry point. Accumulates elapsed time and drains it in fixed-size steps so
-   * physics is deterministic regardless of frame rate. `frameDt` is first clamped (guards
-   * against long real-time stalls, e.g. a backgrounded tab) and then multiplied by
-   * `timeScale` to speed up or slow down the simulation — `timeScale` of 0 pauses, 1 is
-   * real time, 2 runs at double speed, etc.
+   * Frame entry point. `frameDt` (real seconds since the last frame) is first clamped
+   * (guards against long real-time stalls, e.g. a backgrounded tab) and multiplied by
+   * `timeScale` to speed up or slow down the simulation — 0 pauses, 1 is real time, 2 runs
+   * at double speed, etc. — giving the simulated time to advance this frame (`simDt`).
    *
-   * The per-frame sub-step budget scales with `timeScale` so accelerated time can actually
-   * advance the extra steps; the budget still caps runaway work so the accumulator can
-   * never grow without bound.
+   * That time is advanced in `steps` equal sub-steps. The step COUNT is capped at
+   * `MAX_STEPS_PER_FRAME` regardless of `timeScale`, so the per-frame cost is bounded and
+   * the frame rate stays stable at any warp. Under the cap the step size is `FIXED_DT`
+   * (full fidelity); once `simDt` needs more steps than the cap, the step grows instead —
+   * coarser at extreme warp, but smooth. This replaces the old accumulator whose budget
+   * scaled with `timeScale` (hundreds of steps/frame at high warp → the stutter).
+   *
+   * `onStep`, if given, is invoked after every sub-step — used by the renderer to sample
+   * motion trails at physics resolution so they stay smooth at high warp.
    */
-  update(frameDt: number, timeScale = 1): void {
+  update(frameDt: number, timeScale = 1, onStep?: () => void): void {
     const simDt = Math.min(frameDt, MAX_FRAME_DT) * timeScale;
     if (simDt <= 0) return; // paused (or going backwards, which we don't support)
 
-    this.accumulator += simDt;
-    const budget = MAX_SUBSTEPS * Math.max(1, Math.ceil(timeScale));
-    let steps = 0;
-    while (this.accumulator >= FIXED_DT && steps < budget) {
-      this.step(FIXED_DT);
-      this.accumulator -= FIXED_DT;
-      steps++;
+    const steps = Math.min(
+      MAX_STEPS_PER_FRAME,
+      Math.max(1, Math.ceil(simDt / FIXED_DT)),
+    );
+    const dt = simDt / steps;
+    for (let i = 0; i < steps; i++) {
+      this.step(dt);
+      onStep?.();
     }
-    // Hit the budget (a genuine stall, not normal acceleration): drop the backlog so the
-    // accumulator can't snowball into an ever-growing catch-up.
-    if (steps >= budget) this.accumulator = 0;
   }
 }

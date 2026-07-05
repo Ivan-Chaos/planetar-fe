@@ -30,11 +30,18 @@ export const SOFTENING = 8;
  */
 export const DENSITY = 1;
 
-/** Fixed physics timestep (seconds). Physics always advances in increments of this. */
+/** Fixed physics timestep (seconds). The integrator advances in increments of this while
+ * the per-frame step count stays under the cap below; beyond that the step grows instead. */
 export const FIXED_DT = 1 / 120;
 
-/** Max physics sub-steps per frame — caps work after a long stall (avoids spiral-of-death). */
-export const MAX_SUBSTEPS = 5;
+/**
+ * Hard cap on physics sub-steps per rendered frame, INDEPENDENT of time-warp. This bounds
+ * the per-frame CPU cost so the frame rate stays stable at any speed. When a frame's warped
+ * time would need more than this many FIXED_DT steps, the step size grows instead of the
+ * count exploding — a little coarser at extreme warp, but smooth (no spiral-of-death, no
+ * dropped-time judder). At 60fps, `timeScale ≲ 60` still runs at the full FIXED_DT fidelity.
+ */
+export const MAX_STEPS_PER_FRAME = 120;
 
 /** Clamp for a single frame's elapsed time (seconds) — e.g. after the tab was backgrounded. */
 export const MAX_FRAME_DT = 1 / 15;

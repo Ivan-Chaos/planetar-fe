@@ -8,13 +8,23 @@ import type { Vec2 } from "./vec2";
  * Direct O(n²) pairwise summation with Plummer softening — fine for the handful of
  * hand-placed bodies in this POC (no quadtree / Barnes-Hut needed).
  *
- * Returns a new array of accelerations (px/s²), index-aligned with `bodies`. Pure: it
- * does not mutate the input. `gravityScale` multiplies the effective gravitational
+ * Writes accelerations (px/s²) into `acc`, index-aligned with `bodies`, and returns it.
+ * Does not mutate the bodies. `gravityScale` multiplies the effective gravitational
  * constant (1 = realistic, >1 = arcade).
+ *
+ * `acc` may be a reused buffer (its first `n` entries are zeroed before filling), so the
+ * hot loop allocates nothing per call. It defaults to a fresh array for ad-hoc callers.
  */
-export function computeAccelerations(bodies: Body[], gravityScale = 1): Vec2[] {
+export function computeAccelerations(
+  bodies: Body[],
+  gravityScale = 1,
+  acc: Vec2[] = bodies.map(() => ({ x: 0, y: 0 })),
+): Vec2[] {
   const n = bodies.length;
-  const acc: Vec2[] = bodies.map(() => ({ x: 0, y: 0 }));
+  for (let i = 0; i < n; i++) {
+    acc[i].x = 0;
+    acc[i].y = 0;
+  }
   const eps2 = SOFTENING * SOFTENING;
   const g = G * gravityScale;
 
