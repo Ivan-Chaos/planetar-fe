@@ -62,6 +62,21 @@ const TRAIL_MIN_DIST = 2; // px a planet must move before a new trail point is r
 const TRAIL_ALPHA = 0.6; // opacity of the newest (head) trail segment
 const TRAIL_BANDS = 8; // trail is stroked in this many fade bands (1 stroke each, not per segment)
 
+/**
+ * Orbital trace: a permanent, pale line each planet inks onto the scene as it travels — as if
+ * the planets were drawing on a canvas. Fundamentally different from the TRAIL above: the trail
+ * is a short, bright tail that fades and erases behind the planet (~1 orbit); the trace never
+ * fades and never erases — it accumulates forever until Clear / a new system is loaded.
+ *
+ * Kept as vector geometry (so it pans and zooms crisply) split into fixed-size chunks: once a
+ * chunk fills it is frozen and never redrawn again, so an ever-growing drawing doesn't rebuild
+ * all of its geometry every frame — only the small active chunk does.
+ */
+const TRACE_MIN_DIST = 2; // px a planet must move before a new trace point is added
+const TRACE_ALPHA = 0.5; // opacity of the pale trace line
+const TRACE_WIDTH = 1.5; // trace line width, in constant on-screen px (independent of zoom)
+const TRACE_CHUNK_POINTS = 2000; // points inked into one chunk before it's frozen
+
 /** Selectable simulation speeds; 0 pauses. The slider snaps through these by index. */
 const SPEEDS: readonly number[] = [
   0, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256,
@@ -125,6 +140,17 @@ export default function SimulationCanvas() {
     showGridRef.current = next;
     setShowGrid(next);
   };
+  // Long orbital trace (opt-in). Same ref-mirrors-state pattern as the grid: the render
+  // loop reads the ref each frame; the state only drives the button highlight.
+  const [showTrace, setShowTrace] = useState(false);
+  const showTraceRef = useRef(false);
+  const toggleTrace = () => {
+    const next = !showTraceRef.current;
+    showTraceRef.current = next;
+    setShowTrace(next);
+  };
+  // Wipes the accumulated trace "ink"; wired up once Pixi initializes (see init).
+  const clearTracesRef = useRef<(() => void) | null>(null);
   const [zoom, setZoom] = useState(1);
   // Imperative zoom handle, wired up once Pixi initializes; used by the on-screen buttons.
   const zoomApiRef = useRef<{
@@ -206,6 +232,22 @@ export default function SimulationCanvas() {
 
       const labels = new Map<number, Text>();
       const trails = new Map<number, Vec2[]>();
+
+      // --- Orbital trace ("ink"): permanent vector geometry, drawn beneath the trail. Each
+      // body accumulates points into an active chunk (a Graphics we redraw each frame); when a
+      // chunk fills it's frozen — left untouched so Pixi keeps its cached geometry — and a fresh
+      // chunk continues from the same point, so the line stays unbroken across the seam. Frozen
+      // chunks stay in traceLayer forever (that's the drawing); Clear / load removes them all.
+      const traceLayer = new Container();
+      worldContainer.addChildAt(traceLayer, 0); // beneath trailsGfx + bodiesGfx
+      const traceState = new Map<
+        number,
+        { pts: Vec2[]; gfx: Graphics; color: number }
+      >();
+      clearTracesRef.current = () => {
+        for (const c of traceLayer.removeChildren()) c.destroy();
+        traceState.clear();
+      };
 
       // --- Camera: a uniform scale + translate on worldContainer. ---
       const screenToWorld = (sx: number, sy: number): Vec2 => ({
@@ -462,6 +504,38 @@ export default function SimulationCanvas() {
         }
       };
 
+      // Add a trace point per body once it has moved far enough. Called per physics sub-step
+      // (like the trail sampler) so the inked line stays smooth even at high warp. Points only
+      // accumulate — they're never dropped — so the drawing is permanent. While the trace is
+      // toggled off we lift the pen: forget every body so re-enabling starts a fresh stroke
+      // instead of bridging a straight line across the gap where the pen was up.
+      const inkTracePoints = () => {
+        if (!showTraceRef.current) {
+          if (traceState.size) traceState.clear();
+          return;
+        }
+        for (const b of world.bodies) {
+          const st = traceState.get(b.id);
+          if (!st) {
+            const gfx = new Graphics();
+            traceLayer.addChild(gfx);
+            traceState.set(b.id, {
+              pts: [{ x: b.pos.x, y: b.pos.y }],
+              gfx,
+              color: b.color,
+            });
+            continue;
+          }
+          const last = st.pts[st.pts.length - 1];
+          if (
+            (last.x - b.pos.x) ** 2 + (last.y - b.pos.y) ** 2 >=
+            TRACE_MIN_DIST * TRACE_MIN_DIST
+          ) {
+            st.pts.push({ x: b.pos.x, y: b.pos.y });
+          }
+        }
+      };
+
       const draw = () => {
         drawGrid();
         bodiesGfx.clear();
@@ -524,15 +598,51 @@ export default function SimulationCanvas() {
         for (const id of trails.keys()) {
           if (!alive.has(id)) trails.delete(id);
         }
+        // A merged/removed body stops inking, but the trace it already drew stays on the
+        // canvas: just drop its active chunk from the redraw set (its Graphics is left frozen).
+        for (const id of traceState.keys()) {
+          if (!alive.has(id)) traceState.delete(id);
+        }
+
+        // Redraw each body's active trace chunk (frozen chunks are never touched again), at a
+        // constant on-screen width regardless of zoom. Once a chunk fills, freeze it and start
+        // a new one at the last point so the ink stays continuous across the seam.
+        traceLayer.visible = showTraceRef.current;
+        if (showTraceRef.current) {
+          const traceWidth = TRACE_WIDTH * trailWidthScale;
+          for (const st of traceState.values()) {
+            if (st.pts.length < 2) continue;
+            st.gfx.clear();
+            st.gfx.moveTo(st.pts[0].x, st.pts[0].y);
+            for (let i = 1; i < st.pts.length; i++) {
+              st.gfx.lineTo(st.pts[i].x, st.pts[i].y);
+            }
+            st.gfx.stroke({
+              width: traceWidth,
+              color: st.color,
+              alpha: TRACE_ALPHA,
+              cap: "round",
+              join: "round",
+            });
+            if (st.pts.length >= TRACE_CHUNK_POINTS) {
+              const last = st.pts[st.pts.length - 1];
+              const gfx = new Graphics();
+              traceLayer.addChild(gfx);
+              st.gfx = gfx;
+              st.pts = [{ x: last.x, y: last.y }];
+            }
+          }
+        }
+
         drawPreview();
       };
 
+      const recordSamples = () => {
+        recordTrailSamples();
+        inkTracePoints();
+      };
       app.ticker.add((ticker) => {
-        world.update(
-          ticker.deltaMS / 1000,
-          timeScaleRef.current,
-          recordTrailSamples,
-        );
+        world.update(ticker.deltaMS / 1000, timeScaleRef.current, recordSamples);
         draw();
       });
 
@@ -560,6 +670,7 @@ export default function SimulationCanvas() {
   const handleClear = () => {
     worldRef.current?.clear();
     machineRef.current?.reset();
+    clearTracesRef.current?.();
     setPhase("idle");
   };
 
@@ -569,6 +680,7 @@ export default function SimulationCanvas() {
     if (!world) return;
     world.clear();
     machineRef.current?.reset();
+    clearTracesRef.current?.();
     colorIndexRef.current = 0;
     sys.bodies.forEach((b, i) =>
       world.addBody(systemBodyToSpec(b, PALETTE[i % PALETTE.length])),
@@ -848,6 +960,26 @@ export default function SimulationCanvas() {
           }}
         >
           Grid: {showGrid ? "On" : "Off"}
+        </button>
+        <button
+          onClick={toggleTrace}
+          title="Toggle orbital trace — planets ink a permanent path"
+          style={{
+            padding: "8px 14px",
+            borderRadius: 10,
+            border: showTrace
+              ? "1px solid #ffd166"
+              : "1px solid rgba(207, 216, 255, 0.2)",
+            background: showTrace
+              ? "rgba(255, 209, 102, 0.15)"
+              : "rgba(10, 12, 20, 0.7)",
+            color: showTrace ? "#ffd166" : "#cfd8ff",
+            fontFamily: "monospace",
+            fontSize: 13,
+            cursor: "pointer",
+          }}
+        >
+          Trace: {showTrace ? "On" : "Off"}
         </button>
         <div
           style={{

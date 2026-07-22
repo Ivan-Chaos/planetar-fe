@@ -50,7 +50,7 @@ export const MAX_FRAME_DT = 1 / 15;
  * Converts the velocity-aim drag (in px) into launch velocity (px/s).
  * Dragging further = faster. Tuned alongside G for a pleasant orbital feel.
  */
-export const LAUNCH_SCALE = 1.5;
+export const LAUNCH_SCALE = 0.15;
 
 /** Minimum planet radius (px) so a tiny accidental drag still yields a visible body. */
 export const MIN_RADIUS = 4;
