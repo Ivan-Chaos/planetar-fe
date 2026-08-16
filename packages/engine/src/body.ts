@@ -1,4 +1,4 @@
-import { DENSITY } from "./constants";
+import { SIZE_COEFF, SIZE_EXPONENT } from "./constants";
 import type { Vec2 } from "./vec2";
 
 /** A single planet/body in the simulation. */
@@ -15,15 +15,20 @@ export type Body = {
    * hand-placed bodies, derived from the drawn radius) and never recomputed from `radius`.
    */
   mass: number;
-  /** Visual + collision radius in px — derived from mass as a sphere (see below). */
+  /** Visual + collision radius in px — a steep power of mass (see below). */
   radius: number;
   /** Fill color (0xRRGGBB). Purely cosmetic. */
   color: number;
 };
 
-/** radius → mass, treating the body as a sphere: mass = DENSITY · r³ (see DENSITY in constants). */
+/**
+ * radius → mass: a steep power law, mass = SIZE_COEFF · radius^SIZE_EXPONENT (see constants).
+ * Bigger means much heavier — the steep exponent lets the huge real-mass range live in a small
+ * radius range.
+ */
 export const massForRadius = (radius: number): number =>
-  DENSITY * radius * radius * radius;
+  SIZE_COEFF * radius ** SIZE_EXPONENT;
 
-/** mass → radius (px), the inverse of {@link massForRadius}: radius = ∛(mass / DENSITY). */
-export const radiusForMass = (mass: number): number => Math.cbrt(mass / DENSITY);
+/** mass → radius (px), the inverse of {@link massForRadius}: radius = (mass / SIZE_COEFF)^(1/SIZE_EXPONENT). */
+export const radiusForMass = (mass: number): number =>
+  (mass / SIZE_COEFF) ** (1 / SIZE_EXPONENT);

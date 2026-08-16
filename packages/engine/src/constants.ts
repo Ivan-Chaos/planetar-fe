@@ -6,10 +6,13 @@
 /**
  * Gravitational constant, hand-tuned to the engine's scale (pixels for length, MASS_UNIT for
  * mass) — not the real 6.674e-11. Because gravity depends only on the product G·mass, G is the
- * partner of the MASS_UNIT choice: masses are stored in units of 1e15 kg, and G is set so those
- * small stored numbers produce lively-but-stable orbits.
+ * partner of the mass scale: the presets carry REAL masses (stored in MASS_UNIT units, so the
+ * Sun is 1.989e15), and G is set so those orbit at a watchable, stable pace. One consequence
+ * of real masses under a single G: heavier systems orbit faster than lighter ones at the same
+ * radius — the Sun's planets are lively at 1×, while the moon systems and Earth–Moon want more
+ * time-warp. This value keeps that whole spread inside the speed slider's range.
  */
-export const G = 4;
+export const G = 2e-9;
 
 /**
  * Gravity multiplier for "arcade" mode. The base Newtonian calculation (multiplier 1) is
@@ -42,14 +45,19 @@ export const MASS_UNIT = 1e15;
 export const MIN_MASS = 1;
 
 /**
- * Density linking a body's mass to its drawn size: mass = DENSITY · radius³ (radius = ∛(mass /
- * DENSITY)). Bodies are treated as solid SPHERES drawn as discs, so mass scales with volume
- * (r³) — a heavy body (a star) stays a compact disc instead of a screen-filling one, and
- * doubling a body's radius costs 8× the mass. This is the default creation-time conversion
- * (hand-drawn radius → stored mass, and preset mass → display radius); since mass is stored
- * independently, a future per-body density could vary it without touching the stored mass.
+ * The mass↔size law: mass = SIZE_COEFF · radius^SIZE_EXPONENT (so radius = (mass / SIZE_COEFF)^
+ * (1 / SIZE_EXPONENT)). Weight scales STEEPLY with size — with the exponent at 8, doubling a
+ * body's radius makes it 256× heavier. This is deliberate: real masses span ~10 orders of
+ * magnitude (a small moon vs a star), and a steep power compresses that into a tight, always-
+ * visible radius range (~3px small moons up to ~60px stars) while a star still stays a compact
+ * disc instead of swallowing the screen. It's a power law (polynomial), not the old exponential
+ * map, so a large hand-drawn radius can't blow the mass up to Infinity.
+ *
+ * Creation-time conversion only (hand-drawn radius → stored mass, and preset mass → display
+ * radius); mass is stored independently, so a future per-body density could vary it.
  */
-export const DENSITY = 0.1;
+export const SIZE_EXPONENT = 8;
+export const SIZE_COEFF = 10;
 
 /** Fixed physics timestep (seconds). The integrator advances in increments of this while
  * the per-frame step count stays under the cap below; beyond that the step grows instead. */

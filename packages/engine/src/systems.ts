@@ -10,7 +10,7 @@
  */
 
 import { radiusForMass, type Body } from "./body";
-import { G } from "./constants";
+import { G, MASS_UNIT } from "./constants";
 import type { BodySpec } from "./world";
 
 /** One planet in the wire format — flat & hand-editable. Units match the engine (px, px/s). */
@@ -142,21 +142,24 @@ export function parseSystem(text: string): PlanetarySystem {
 }
 
 // --- Built-in presets ------------------------------------------------------------------
-// Masses are in MASS_UNIT units (1 = 1e15 kg), NOT real astronomical values — tuned to look
-// good and, crucially, to stay BOUND and stable at pixel scale (verified by long N-body runs).
-// So `1.4e19 kg` is stored as `14000`. Distances are pixels. Sizes come from the sphere law
-// radius = ∛(mass / DENSITY): a heavy central body stays a compact disc.
+// Masses are the bodies' REAL masses in kilograms, written via kg() and stored in MASS_UNIT
+// units (so the Sun's 1.989e30 kg lives as 1.989e15). Distances are pixels, chosen to look
+// good — NOT real orbital distances. Sizes come from the steep power law radius =
+// (mass / SIZE_COEFF)^(1/SIZE_EXPONENT), which squeezes the ~10-order-of-magnitude real mass
+// range into a tight, always-visible band (small moons ~3px, stars ~60px).
 //
 // A satellite on a circular orbit about a central mass M at radius r has speed
 // v = sqrt(G·M / r); place it at angle θ and send it perpendicular to the radius.
 //
 // The formula assumes the central body is FIXED. Here every body is free, so a satellite's
-// gravity tugs the center too — if the satellites are heavy relative to the center it wobbles,
-// orbits turn eccentric, neighbours cross, and everything merges within seconds. The fix is a
-// large mass ratio (center ≫ satellites) plus generous orbital spacing, so the point-mass
-// circular formula stays an excellent approximation and orbits hold for the long haul.
+// gravity tugs the center too — but with real masses the center outweighs its satellites by
+// factors of thousands to millions, so it barely moves and the orbits are essentially perfect
+// circles that hold indefinitely.
 
 const DEG = Math.PI / 180;
+
+/** Real mass in kg → stored mass (MASS_UNIT units). Lets the presets read as honest kilograms. */
+const kg = (realKg: number): number => realKg / MASS_UNIT;
 
 /** A satellite on a circular orbit of radius `r` (px) about a central mass at the origin. */
 function orbitBody(
@@ -211,64 +214,67 @@ function centralSystem(
 }
 
 /**
- * A scaled Sun with six planets (masses in MASS_UNIT units; the Sun ≫ the planets). Orbits are
- * spaced with growing gaps so the whole thing holds together indefinitely — inner planets stay
- * near-circular; Mars keeps a gentle ~0.13 eccentricity, like the real one. Angles are spread
- * ~evenly so the initial barycenter sits near the Sun. (Sun 14000 = 1.4e19 kg displayed.)
+ * The Sun and its six planets, real masses. The Sun outweighs even Jupiter ~1000× and Mercury
+ * ~6,000,000×, so the planets are negligible perturbers and the orbits are essentially perfect
+ * circles. The steep size law keeps the Sun a ~60px disc despite the enormous mass gap. Orbit
+ * distances are picked for a pleasing on-screen spread, not to scale.
  */
 export const SOLAR_SYSTEM: PlanetarySystem = centralSystem(
   "Solar System",
-  14000, // the Sun (1.4e19 kg)
+  kg(1.989e30), // the Sun
   "#ffb703", // amber
   [
-    { r: 210, angleDeg: 0, mass: 6, color: "#b0a190" }, // Mercury
-    { r: 320, angleDeg: 65, mass: 11, color: "#e8b84b" }, // Venus
-    { r: 460, angleDeg: 130, mass: 13, color: "#4dabf7" }, // Earth
-    { r: 650, angleDeg: 195, mass: 8, color: "#ff5c5c" }, // Mars
-    { r: 1000, angleDeg: 255, mass: 30, color: "#d9a066" }, // Jupiter
-    { r: 1520, angleDeg: 320, mass: 22, color: "#e6c86e" }, // Saturn
+    { r: 210, angleDeg: 0, mass: kg(3.301e23), color: "#b0a190" }, // Mercury
+    { r: 320, angleDeg: 65, mass: kg(4.867e24), color: "#e8b84b" }, // Venus
+    { r: 460, angleDeg: 130, mass: kg(5.972e24), color: "#4dabf7" }, // Earth
+    { r: 650, angleDeg: 195, mass: kg(6.417e23), color: "#ff5c5c" }, // Mars
+    { r: 1000, angleDeg: 255, mass: kg(1.898e27), color: "#d9a066" }, // Jupiter
+    { r: 1520, angleDeg: 320, mass: kg(5.683e26), color: "#e6c86e" }, // Saturn
   ],
 );
 
 /**
- * Jupiter and the four Galilean moons. Jupiter (9000) dwarfs the moons (5–10), so the orbits
- * are essentially perfect circles.
+ * Jupiter and the four Galilean moons, real masses. Jupiter is ~13,000–40,000× each moon, so
+ * their orbits are perfect circles. Ganymede is the largest moon in the solar system.
  */
 export const JUPITER_MOONS: PlanetarySystem = centralSystem(
   "Jupiter & the Galilean Moons",
-  9000, // Jupiter
+  kg(1.898e27), // Jupiter
   "#d9a066", // banded tan
   [
-    { r: 175, angleDeg: 20, mass: 6, color: "#ffe066" }, // Io — sulfur yellow
-    { r: 250, angleDeg: 110, mass: 5, color: "#dfe9f5" }, // Europa — icy white
-    { r: 350, angleDeg: 200, mass: 10, color: "#b8a894" }, // Ganymede — tan-grey (largest)
-    { r: 480, angleDeg: 300, mass: 7, color: "#7a6f5d" }, // Callisto — dark, cratered
+    { r: 175, angleDeg: 20, mass: kg(8.932e22), color: "#ffe066" }, // Io — sulfur yellow
+    { r: 250, angleDeg: 110, mass: kg(4.8e22), color: "#dfe9f5" }, // Europa — icy white (lightest)
+    { r: 350, angleDeg: 200, mass: kg(1.4819e23), color: "#b8a894" }, // Ganymede — largest
+    { r: 480, angleDeg: 300, mass: kg(1.0759e23), color: "#7a6f5d" }, // Callisto — dark, cratered
   ],
 );
 
 /**
- * Saturn with five of its major moons, Titan the standout. Same recipe as Jupiter's system:
- * a heavy primary keeps the light moons on tidy circular tracks.
+ * Saturn with five of its major moons, real masses. Titan is ~95% of the moons' combined mass —
+ * it genuinely dwarfs the rest (which follow the real order Rhea > Iapetus > Tethys > Enceladus).
  */
 export const SATURN_MOONS: PlanetarySystem = centralSystem(
   "Saturn & Its Moons",
-  8000, // Saturn
+  kg(5.683e26), // Saturn
   "#e6c86e", // pale straw
   [
-    { r: 165, angleDeg: 0, mass: 3, color: "#ffffff" }, // Enceladus — bright ice
-    { r: 235, angleDeg: 80, mass: 4, color: "#d7e2e8" }, // Tethys
-    { r: 330, angleDeg: 160, mass: 5, color: "#c9c0b0" }, // Rhea
-    { r: 470, angleDeg: 240, mass: 13, color: "#e0a24a" }, // Titan — big & orange
-    { r: 690, angleDeg: 315, mass: 5, color: "#8a8378" }, // Iapetus — two-tone
+    { r: 165, angleDeg: 0, mass: kg(1.08e20), color: "#ffffff" }, // Enceladus — bright ice (lightest)
+    { r: 235, angleDeg: 80, mass: kg(6.174e20), color: "#d7e2e8" }, // Tethys
+    { r: 330, angleDeg: 160, mass: kg(2.306e21), color: "#c9c0b0" }, // Rhea
+    { r: 470, angleDeg: 240, mass: kg(1.3452e23), color: "#e0a24a" }, // Titan — by far the heaviest
+    { r: 690, angleDeg: 315, mass: kg(1.806e21), color: "#8a8378" }, // Iapetus — two-tone
   ],
 );
 
-/** The Earth and its Moon: the simplest orbit — one satellite, near-perfect circle. */
+/**
+ * The Earth and its Moon, real masses: the simplest orbit — one satellite, near-perfect circle.
+ * The Moon is ~1.2% of Earth's mass, the true ratio.
+ */
 export const EARTH_MOON: PlanetarySystem = centralSystem(
   "Earth & Moon",
-  4000, // Earth
+  kg(5.972e24), // Earth
   "#4dabf7", // ocean blue
-  [{ r: 220, angleDeg: 30, mass: 8, color: "#cfd8dd" }], // the Moon
+  [{ r: 220, angleDeg: 30, mass: kg(7.342e22), color: "#cfd8dd" }], // the Moon
 );
 
 /**
@@ -278,9 +284,9 @@ export const EARTH_MOON: PlanetarySystem = centralSystem(
  * frame (subtract the centre-of-mass velocity from every body) so the system doesn't drift off.
  */
 export const ALPHA_CENTAURI: PlanetarySystem = (() => {
-  const mA = 4000;
-  const mB = 3200;
-  const mP = 30; // Proxima
+  const mA = kg(2.188e30); // ≈ 1.1 solar masses
+  const mB = kg(1.804e30); // ≈ 0.907 solar masses
+  const mP = kg(2.428e29); // Proxima ≈ 0.122 solar masses
   const d = 280; // separation between the two stars
   const M = mA + mB;
   const rA = (d * mB) / M; // each star's distance from the barycenter
@@ -312,16 +318,17 @@ export const ALPHA_CENTAURI: PlanetarySystem = (() => {
 })();
 
 /**
- * The figure-eight: three equal masses chasing each other along a single shared figure-8
+ * The figure-eight: three equal-mass stars chasing each other along a single shared figure-8
  * curve — the famous Chenciner–Montgomery choreography, one of the few known stable exact
- * solutions to the three-body problem. Built from the canonical initial conditions (for
- * G = 1, m = 1), then rescaled to this engine: positions by a length α, velocities by
- * sqrt(G·m / α) — the exact scaling that maps one gravitational solution onto another. At
- * α = 220 the bodies never approach closer than ~150px, so the pixel-scale softening leaves
- * the delicate orbit intact. Best watched with the orbital Trace on.
+ * solutions to the three-body problem. Not a real system, so the mass is a chosen stellar value
+ * (1e29 kg each). Built from the canonical initial conditions (for G = 1, m = 1), then rescaled
+ * to this engine: positions by a length α, velocities by sqrt(G·m / α) — the exact scaling that
+ * maps one gravitational solution onto another. At α = 220 the bodies never approach closer
+ * than ~150px, so the pixel-scale softening leaves the delicate orbit intact. Best watched with
+ * the orbital Trace on.
  */
 export const FIGURE_EIGHT: PlanetarySystem = (() => {
-  const m = 90;
+  const m = kg(1e29);
   const alpha = 220; // length scale (px)
   const vs = Math.sqrt((G * m) / alpha); // velocity scale
   const x = 0.97000436 * alpha;
