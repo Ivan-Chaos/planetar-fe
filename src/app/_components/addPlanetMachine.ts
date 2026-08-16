@@ -1,4 +1,11 @@
-import { dist, scale, sub, type BodySpec, type Vec2 } from "@engine";
+import {
+  dist,
+  massForRadius,
+  scale,
+  sub,
+  type BodySpec,
+  type Vec2,
+} from "@engine";
 import { LAUNCH_SCALE, MIN_RADIUS } from "@engine/constants";
 
 /**
@@ -51,6 +58,8 @@ export class AddPlanetMachine {
           pos: { ...this.center },
           vel: scale(sub(p, this.center), LAUNCH_SCALE),
           radius: this.radius,
+          // Mass is derived from the drawn radius now, then stored on the body.
+          mass: massForRadius(this.radius),
           color: this.color,
         };
         this.reset();

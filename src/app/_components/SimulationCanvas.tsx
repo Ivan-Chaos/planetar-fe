@@ -13,7 +13,11 @@ import {
   World,
   type Vec2,
 } from "@engine";
-import { ARCADE_GRAVITY_MULTIPLIER, LAUNCH_SCALE } from "@engine/constants";
+import {
+  ARCADE_GRAVITY_MULTIPLIER,
+  LAUNCH_SCALE,
+  MASS_UNIT,
+} from "@engine/constants";
 import {
   Application,
   Container,
@@ -110,6 +114,15 @@ function drawArrowhead(g: Graphics, from: Vec2, to: Vec2, color: number): void {
       to.y - size * Math.sin(angle + spread),
     )
     .stroke({ width: 2, color });
+}
+
+/**
+ * Compact mass label. `storedMass` is in MASS_UNIT units; multiply back to kilograms for
+ * display, e.g. stored 2.5 → "2.5e15 kg", stored 14000 → "1.4e19 kg".
+ */
+function formatMass(storedMass: number): string {
+  const [mantissa, exp] = (storedMass * MASS_UNIT).toExponential(1).split("e");
+  return `${mantissa}e${Number(exp)} kg`;
 }
 
 export default function SimulationCanvas() {
@@ -415,7 +428,7 @@ export default function SimulationCanvas() {
         previewGfx.circle(c.x, c.y, 2).fill(0xffffff);
 
         if (machine.phase === "sizing") {
-          previewLabel.text = `m ${Math.round(massForRadius(machine.radius))}`;
+          previewLabel.text = `m ${formatMass(massForRadius(machine.radius))}`;
           previewLabel.position.set(c.x + screenRadius + 6, c.y);
         } else {
           const aim = worldToScreen(machine.aim.x, machine.aim.y);
@@ -583,7 +596,7 @@ export default function SimulationCanvas() {
           }
           // Only reassign when the string actually changed — assigning `.text` re-rasterizes
           // the Pixi text texture, and mass/rounded-velocity rarely change frame to frame.
-          const nextText = `m ${Math.round(b.mass)}\nv ${len(b.vel).toFixed(0)}`;
+          const nextText = `m ${formatMass(b.mass)}\nv ${len(b.vel).toFixed(0)}`;
           if (label.text !== nextText) label.text = nextText;
           const s = worldToScreen(b.pos.x, b.pos.y);
           label.position.set(s.x + b.radius * worldContainer.scale.x + 6, s.y);

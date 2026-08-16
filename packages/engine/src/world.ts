@@ -1,14 +1,25 @@
-import { massForRadius, type Body } from "./body";
-import { FIXED_DT, MAX_FRAME_DT, MAX_STEPS_PER_FRAME } from "./constants";
+import { type Body } from "./body";
+import {
+  FIXED_DT,
+  MAX_FRAME_DT,
+  MAX_STEPS_PER_FRAME,
+  MIN_MASS,
+} from "./constants";
 import { computeAccelerations } from "./gravity";
 import { resolveMerges } from "./merge";
 import type { Vec2 } from "./vec2";
 
-/** What the caller provides to spawn a planet; the World fills in id and derived mass. */
+/**
+ * What the caller provides to spawn a planet; the World only fills in the id. `mass` (kg) is
+ * the physical quantity and is stored as-is; `radius` (px) is its visual/collision size.
+ * The two are independent fields — callers derive one from the other at creation (via
+ * massForRadius / radiusForMass) so that a future variable density can set them apart.
+ */
 export type BodySpec = {
   pos: Vec2;
   vel: Vec2;
   radius: number;
+  mass: number;
   color: number;
 };
 
@@ -25,14 +36,17 @@ export class World {
   /** Multiplier on gravity strength: 1 = realistic, >1 = arcade. */
   gravityScale = 1;
 
-  /** Adds a body from a spec, deriving mass from its radius. Returns the created body. */
+  /**
+   * Adds a body from a spec. `mass` is stored directly (clamped to MIN_MASS); `radius` is
+   * kept as its visual size. Returns the created body.
+   */
   addBody(spec: BodySpec): Body {
     const body: Body = {
       id: this.nextId++,
       pos: { ...spec.pos },
       vel: { ...spec.vel },
       radius: spec.radius,
-      mass: massForRadius(spec.radius),
+      mass: Math.max(MIN_MASS, spec.mass),
       color: spec.color,
     };
     this.bodies.push(body);

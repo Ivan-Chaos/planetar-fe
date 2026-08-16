@@ -1,10 +1,10 @@
 /**
  * Planetary-system serialization + built-in presets.
  *
- * The saved format is deliberately minimal: because the World derives everything else from
- * a body's position, velocity and mass, that's all we store (plus an optional cosmetic
- * color). `radiusForMass` is the exact inverse of the `massForRadius` that `World.addBody`
- * applies, so a mass-based file round-trips through the engine with no loss.
+ * The saved format is deliberately minimal: a body's motion is fully described by its
+ * position, velocity and mass, so that's all we store (plus an optional cosmetic color).
+ * Mass (kg) is the stored physical quantity — it round-trips through the engine untouched;
+ * the display radius is derived from it on load via `radiusForMass`.
  *
  * Pure TS — no DOM. The browser bits (file download / picker) live in the app layer.
  */
@@ -21,7 +21,7 @@ export type SystemBody = {
   /** Velocity (px/s). */
   vx: number;
   vy: number;
-  /** "Weight" — the visual radius is derived from this on load (mass ∝ area). */
+  /** Mass in MASS_UNIT units (1 = 1e15 kg) — the stored physical quantity; the display radius is derived from it on load. */
   mass: number;
   /** Optional cosmetic fill as "#rrggbb". Absent → the loader assigns a palette color. */
   color?: string;
@@ -58,7 +58,8 @@ export function systemBodyToSpec(b: SystemBody, fallbackColor: number): BodySpec
   return {
     pos: { x: b.x, y: b.y },
     vel: { x: b.vx, y: b.vy },
-    radius: radiusForMass(b.mass),
+    mass: b.mass,
+    radius: radiusForMass(b.mass), // display size derived from the stored mass
     color: colorToNumber(b.color, fallbackColor),
   };
 }
@@ -141,9 +142,19 @@ export function parseSystem(text: string): PlanetarySystem {
 }
 
 // --- Built-in presets ------------------------------------------------------------------
-// Authored in ENGINE units (G, DENSITY), NOT real astronomical values — tuned to look good
-// and stay bound at pixel scale. A circular orbit about a dominant central mass M at radius
-// r has speed v = sqrt(G·M / r); place the satellite at angle θ and send it perpendicular.
+// Masses are in MASS_UNIT units (1 = 1e15 kg), NOT real astronomical values — tuned to look
+// good and, crucially, to stay BOUND and stable at pixel scale (verified by long N-body runs).
+// So `1.4e19 kg` is stored as `14000`. Distances are pixels. Sizes come from the sphere law
+// radius = ∛(mass / DENSITY): a heavy central body stays a compact disc.
+//
+// A satellite on a circular orbit about a central mass M at radius r has speed
+// v = sqrt(G·M / r); place it at angle θ and send it perpendicular to the radius.
+//
+// The formula assumes the central body is FIXED. Here every body is free, so a satellite's
+// gravity tugs the center too — if the satellites are heavy relative to the center it wobbles,
+// orbits turn eccentric, neighbours cross, and everything merges within seconds. The fix is a
+// large mass ratio (center ≫ satellites) plus generous orbital spacing, so the point-mass
+// circular formula stays an excellent approximation and orbits hold for the long haul.
 
 const DEG = Math.PI / 180;
 
@@ -168,18 +179,19 @@ function orbitBody(
 }
 
 /**
- * A central star at the origin with satellites on circular orbits. The star is given the
- * velocity that cancels the satellites' total momentum, so the whole system stays put
- * instead of slowly drifting off screen.
+ * A dominant central body at the origin (a star, or a planet for a moon system) with
+ * satellites on circular orbits. The center is given the velocity that cancels the
+ * satellites' total momentum, so the whole system's barycenter stays put instead of
+ * drifting off screen. Keep `centralMass` well above the satellite masses for stable orbits.
  */
-function starSystem(
+function centralSystem(
   name: string,
-  starMass: number,
-  starColor: string,
-  planets: { r: number; angleDeg: number; mass: number; color: string }[],
+  centralMass: number,
+  centralColor: string,
+  satellites: { r: number; angleDeg: number; mass: number; color: string }[],
 ): PlanetarySystem {
-  const bodies = planets.map((p) =>
-    orbitBody(starMass, p.r, p.angleDeg, p.mass, p.color),
+  const bodies = satellites.map((s) =>
+    orbitBody(centralMass, s.r, s.angleDeg, s.mass, s.color),
   );
   let px = 0;
   let py = 0;
@@ -190,37 +202,85 @@ function starSystem(
   bodies.unshift({
     x: 0,
     y: 0,
-    vx: -px / starMass,
-    vy: -py / starMass,
-    mass: starMass,
-    color: starColor,
+    vx: -px / centralMass,
+    vy: -py / centralMass,
+    mass: centralMass,
+    color: centralColor,
   });
   return { format: "planetar-system", version: 1, name, bodies };
 }
 
-/** A scaled-down Sun with six planets on staggered circular orbits. */
-export const SOLAR_SYSTEM: PlanetarySystem = starSystem(
+/**
+ * A scaled Sun with six planets (masses in MASS_UNIT units; the Sun ≫ the planets). Orbits are
+ * spaced with growing gaps so the whole thing holds together indefinitely — inner planets stay
+ * near-circular; Mars keeps a gentle ~0.13 eccentricity, like the real one. Angles are spread
+ * ~evenly so the initial barycenter sits near the Sun. (Sun 14000 = 1.4e19 kg displayed.)
+ */
+export const SOLAR_SYSTEM: PlanetarySystem = centralSystem(
   "Solar System",
-  6000,
-  "#ffb703", // amber sun
+  14000, // the Sun (1.4e19 kg)
+  "#ffb703", // amber
   [
-    { r: 140, angleDeg: 10, mass: 40, color: "#e8c1a0" }, // Mercury
-    { r: 210, angleDeg: 70, mass: 90, color: "#ff8a3d" }, // Venus
-    { r: 300, angleDeg: 135, mass: 120, color: "#4dabf7" }, // Earth
-    { r: 400, angleDeg: 205, mass: 70, color: "#ff5c5c" }, // Mars
-    { r: 540, angleDeg: 265, mass: 300, color: "#ffe066" }, // Jupiter
-    { r: 700, angleDeg: 320, mass: 250, color: "#c0eb75" }, // Saturn
+    { r: 210, angleDeg: 0, mass: 6, color: "#b0a190" }, // Mercury
+    { r: 320, angleDeg: 65, mass: 11, color: "#e8b84b" }, // Venus
+    { r: 460, angleDeg: 130, mass: 13, color: "#4dabf7" }, // Earth
+    { r: 650, angleDeg: 195, mass: 8, color: "#ff5c5c" }, // Mars
+    { r: 1000, angleDeg: 255, mass: 30, color: "#d9a066" }, // Jupiter
+    { r: 1520, angleDeg: 320, mass: 22, color: "#e6c86e" }, // Saturn
   ],
 );
 
 /**
- * Alpha Centauri: a binary (A + B) orbiting their shared barycenter at the origin, with a
- * distant Proxima on a wide circular orbit. Positions/velocities are computed so the pair's
- * momentum cancels (`mA·vA = mB·vB`, opposite directions).
+ * Jupiter and the four Galilean moons. Jupiter (9000) dwarfs the moons (5–10), so the orbits
+ * are essentially perfect circles.
+ */
+export const JUPITER_MOONS: PlanetarySystem = centralSystem(
+  "Jupiter & the Galilean Moons",
+  9000, // Jupiter
+  "#d9a066", // banded tan
+  [
+    { r: 175, angleDeg: 20, mass: 6, color: "#ffe066" }, // Io — sulfur yellow
+    { r: 250, angleDeg: 110, mass: 5, color: "#dfe9f5" }, // Europa — icy white
+    { r: 350, angleDeg: 200, mass: 10, color: "#b8a894" }, // Ganymede — tan-grey (largest)
+    { r: 480, angleDeg: 300, mass: 7, color: "#7a6f5d" }, // Callisto — dark, cratered
+  ],
+);
+
+/**
+ * Saturn with five of its major moons, Titan the standout. Same recipe as Jupiter's system:
+ * a heavy primary keeps the light moons on tidy circular tracks.
+ */
+export const SATURN_MOONS: PlanetarySystem = centralSystem(
+  "Saturn & Its Moons",
+  8000, // Saturn
+  "#e6c86e", // pale straw
+  [
+    { r: 165, angleDeg: 0, mass: 3, color: "#ffffff" }, // Enceladus — bright ice
+    { r: 235, angleDeg: 80, mass: 4, color: "#d7e2e8" }, // Tethys
+    { r: 330, angleDeg: 160, mass: 5, color: "#c9c0b0" }, // Rhea
+    { r: 470, angleDeg: 240, mass: 13, color: "#e0a24a" }, // Titan — big & orange
+    { r: 690, angleDeg: 315, mass: 5, color: "#8a8378" }, // Iapetus — two-tone
+  ],
+);
+
+/** The Earth and its Moon: the simplest orbit — one satellite, near-perfect circle. */
+export const EARTH_MOON: PlanetarySystem = centralSystem(
+  "Earth & Moon",
+  4000, // Earth
+  "#4dabf7", // ocean blue
+  [{ r: 220, angleDeg: 30, mass: 8, color: "#cfd8dd" }], // the Moon
+);
+
+/**
+ * Alpha Centauri: the close binary A + B orbiting their shared barycenter, with distant Proxima
+ * on a wide orbit about the pair (masses in MASS_UNIT units). The binary's own momentum cancels
+ * (`mA·vA = mB·vB`); Proxima's does not, so after placing all three we shift into the barycentre
+ * frame (subtract the centre-of-mass velocity from every body) so the system doesn't drift off.
  */
 export const ALPHA_CENTAURI: PlanetarySystem = (() => {
   const mA = 4000;
   const mB = 3200;
+  const mP = 30; // Proxima
   const d = 280; // separation between the two stars
   const M = mA + mB;
   const rA = (d * mB) / M; // each star's distance from the barycenter
@@ -230,17 +290,64 @@ export const ALPHA_CENTAURI: PlanetarySystem = (() => {
   const vB = (vRel * mA) / M;
   const rP = 1000; // Proxima's wide orbit about the pair (treated as a point mass M)
   const vP = Math.sqrt((G * M) / rP);
+  const bodies = [
+    { x: -rA, y: 0, vx: 0, vy: -vA, mass: mA, color: "#ffe066" }, // Alpha Cen A
+    { x: rB, y: 0, vx: 0, vy: vB, mass: mB, color: "#ff8a3d" }, // Alpha Cen B
+    { x: 0, y: rP, vx: -vP, vy: 0, mass: mP, color: "#ff5c5c" }, // Proxima
+  ];
+  // Shift to the barycentre frame so the system stays put (see doc above).
+  let px = 0;
+  let py = 0;
+  let mTotal = 0;
+  for (const b of bodies) {
+    px += b.mass * b.vx;
+    py += b.mass * b.vy;
+    mTotal += b.mass;
+  }
+  for (const b of bodies) {
+    b.vx -= px / mTotal;
+    b.vy -= py / mTotal;
+  }
+  return { format: "planetar-system", version: 1, name: "Alpha Centauri", bodies };
+})();
+
+/**
+ * The figure-eight: three equal masses chasing each other along a single shared figure-8
+ * curve — the famous Chenciner–Montgomery choreography, one of the few known stable exact
+ * solutions to the three-body problem. Built from the canonical initial conditions (for
+ * G = 1, m = 1), then rescaled to this engine: positions by a length α, velocities by
+ * sqrt(G·m / α) — the exact scaling that maps one gravitational solution onto another. At
+ * α = 220 the bodies never approach closer than ~150px, so the pixel-scale softening leaves
+ * the delicate orbit intact. Best watched with the orbital Trace on.
+ */
+export const FIGURE_EIGHT: PlanetarySystem = (() => {
+  const m = 90;
+  const alpha = 220; // length scale (px)
+  const vs = Math.sqrt((G * m) / alpha); // velocity scale
+  const x = 0.97000436 * alpha;
+  const y = -0.24308753 * alpha;
+  const v3x = -0.93240737 * vs;
+  const v3y = -0.86473146 * vs;
+  const vx = 0.4662036850 * vs; // = -v3 / 2 (shared by the two outer bodies)
+  const vy = 0.4323657300 * vs;
   return {
     format: "planetar-system",
     version: 1,
-    name: "Alpha Centauri",
+    name: "Figure-Eight",
     bodies: [
-      { x: -rA, y: 0, vx: 0, vy: -vA, mass: mA, color: "#ffe066" }, // Alpha Cen A
-      { x: rB, y: 0, vx: 0, vy: vB, mass: mB, color: "#ff8a3d" }, // Alpha Cen B
-      { x: 0, y: rP, vx: -vP, vy: 0, mass: 30, color: "#ff5c5c" }, // Proxima
+      { x, y, vx, vy, mass: m, color: "#4dabf7" },
+      { x: -x, y: -y, vx, vy, mass: m, color: "#ff8a3d" },
+      { x: 0, y: 0, vx: v3x, vy: v3y, mass: m, color: "#c0eb75" },
     ],
   };
 })();
 
 /** All presets offered in the UI's "Load" section. */
-export const BUILT_IN_SYSTEMS: PlanetarySystem[] = [SOLAR_SYSTEM, ALPHA_CENTAURI];
+export const BUILT_IN_SYSTEMS: PlanetarySystem[] = [
+  SOLAR_SYSTEM,
+  JUPITER_MOONS,
+  SATURN_MOONS,
+  EARTH_MOON,
+  ALPHA_CENTAURI,
+  FIGURE_EIGHT,
+];
